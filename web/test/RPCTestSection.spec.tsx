@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   createConnectedMockZMKApp,
   ZMKAppProvider,
@@ -42,6 +42,17 @@ function mockCallRpc(customResponses: {
       }
       if (req.custom) {
         const decoded = Request.decode(req.custom.call.payload);
+        if (decoded.setCombo) {
+          return {
+            custom: {
+              call: {
+                payload: Response.encode(
+                  Response.create({ status: { affectedCount: 1 } })
+                ).finish(),
+              },
+            },
+          };
+        }
         if (decoded.listCombos && customResponses.listCombos) {
           return {
             custom: {
@@ -84,6 +95,44 @@ describe("RPCTestSection Component", () => {
   });
 
   describe("With Subsystem", () => {
+    it("disables the existing combo without deleting its slot", async () => {
+      const combo = {
+        index: 2,
+        name: "Keep me",
+        enabled: true,
+        keyPositions: [1, 3],
+        behavior: { behaviorId: 5, param1: 4, param2: 0 },
+        timeoutMs: 70,
+      };
+      mockCallRpc({
+        listCombos: { combos: [combo] },
+        getGlobalSettings: { settings: {} },
+      });
+      const app = createConnectedMockZMKApp({
+        deviceName: "Test Device",
+        subsystems: [SUBSYSTEM_IDENTIFIER],
+      });
+      render(
+        <ZMKAppProvider value={app}>
+          <RPCTestSection />
+        </ZMKAppProvider>
+      );
+      fireEvent.click(await screen.findByText(combo.name));
+      fireEvent.click(screen.getByRole("button", { name: "Disable" }));
+      const requests = (call_rpc as jest.Mock).mock.calls
+        .filter(([, req]) => req.custom)
+        .map(([, req]) => Request.decode(req.custom.call.payload));
+      expect(requests.some((req) => req.deleteCombo)).toBe(false);
+      expect(requests.find((req) => req.setCombo)?.setCombo).toMatchObject({
+        index: combo.index,
+        keyPositions: combo.keyPositions,
+        behavior: combo.behavior,
+        timeoutMs: combo.timeoutMs,
+        enabled: false,
+      });
+      await screen.findByText("Combo disabled");
+    });
+
     it("should render RPC controls when subsystem is found", () => {
       const mockZMKApp = createConnectedMockZMKApp({
         deviceName: "Test Device",

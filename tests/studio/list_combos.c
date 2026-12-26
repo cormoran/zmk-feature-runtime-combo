@@ -5,6 +5,7 @@
  */
 
 #include <errno.h>
+#include <dt-bindings/zmk/keys.h>
 #include <string.h>
 #include <pb_encode.h>
 #include <pb_decode.h>
@@ -110,3 +111,54 @@ static int test_list_combos(void) {
 }
 
 SYS_INIT(test_list_combos, APPLICATION, 99);
+
+/* Behavior IDs become available after settings_load(), after SYS_INIT. */
+int test_delete_combo(void) {
+    zmk_custom_CallResponse response = zmk_custom_CallResponse_init_zero;
+    uint8_t wire[64];
+    const uint8_t empty[] = {0x12, 2, 0x12, 0};
+    /* A disabled combo stays editable. Deleting another slot must leave
+     * exactly that original list, including its binding and slot number. */
+    struct zmk_runtime_combo_config combo = {
+        .key_position_len = 2,
+        .key_positions = {0, 1},
+        .behavior = {.behavior_dev = "key_press", .param1 = A},
+    };
+    TEST_CHECK(zmk_runtime_combo_write(0, &combo, false) == 0);
+    TEST_CHECK(request_list(&response));
+    pb_ostream_t out = pb_ostream_from_buffer(wire, sizeof(wire));
+    TEST_CHECK(pb_encode(&out, zmk_custom_CallResponse_fields, &response));
+    uint8_t disabled[64];
+    size_t size = out.bytes_written;
+    TEST_CHECK(size > sizeof(empty) && size <= sizeof(disabled));
+    memcpy(disabled, wire, size);
+
+    combo.enabled = true;
+    TEST_CHECK(zmk_runtime_combo_write(1, &combo, false) == 0);
+    TEST_CHECK(zmk_runtime_combo_write_name(1, "Delete me", false) == 0);
+    uint32_t affected;
+    TEST_CHECK(
+        zmk_custom_settings_save_scope(ZMK_RUNTIME_COMBO_SUBSYSTEM_ID, NULL, NULL, &affected) == 0);
+    TEST_CHECK(zmk_runtime_combo_delete(1, false) == 0);
+    TEST_CHECK(zmk_runtime_combo_read(1, &combo) == -ENOENT);
+    TEST_CHECK(zmk_custom_settings_discard_scope(ZMK_RUNTIME_COMBO_SUBSYSTEM_ID, NULL, NULL,
+                                                 &affected) == 0);
+    TEST_CHECK(zmk_runtime_combo_read(1, &combo) == 0 && combo.enabled);
+    TEST_CHECK(zmk_runtime_combo_delete(1, false) == 0);
+    TEST_CHECK(
+        zmk_custom_settings_save_scope(ZMK_RUNTIME_COMBO_SUBSYSTEM_ID, NULL, NULL, &affected) == 0);
+    zmk_runtime_combo_invalidate_cache();
+    TEST_CHECK(request_list(&response));
+    out = pb_ostream_from_buffer(wire, sizeof(wire));
+    TEST_CHECK(pb_encode(&out, zmk_custom_CallResponse_fields, &response));
+    TEST_CHECK(out.bytes_written == size && memcmp(disabled, wire, size) == 0);
+    TEST_CHECK(zmk_runtime_combo_write(1, &combo, false) == 0);
+    TEST_CHECK(zmk_runtime_combo_read(1, &combo) == 0 && combo.enabled);
+    char name[16];
+    TEST_CHECK(zmk_runtime_combo_read_name(1, name, sizeof(name)) == 0 && !name[0]);
+    TEST_CHECK(zmk_custom_settings_discard_scope(ZMK_RUNTIME_COMBO_SUBSYSTEM_ID, NULL, NULL,
+                                                 &affected) == 0);
+    TEST_CHECK(zmk_runtime_combo_read(1, &combo) == -ENOENT);
+    LOG_INF("PASS: ListCombos delete, save, discard, reuse, disabled neighbor");
+    return 0;
+}

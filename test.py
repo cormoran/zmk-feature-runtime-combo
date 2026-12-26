@@ -227,7 +227,8 @@ class WestCommandsTests(unittest.TestCase):
         )
 
         run_result = subprocess.run(
-            [str(case_build_dir / "zephyr" / "zmk.exe")],
+            [str(case_build_dir / "zephyr" / "zmk.exe")]
+            + (["-flash_in_ram"] if test_case == "studio" else []),
             capture_output=True,
             text=True,
             cwd=THIS_DIR,

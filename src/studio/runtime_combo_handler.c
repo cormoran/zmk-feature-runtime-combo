@@ -303,7 +303,7 @@ static int handle_delete_combo(const cormoran_runtime_combo_DeleteComboRequest *
         return ret;
     }
 
-    set_status(resp, "Combo disabled", 1);
+    set_status(resp, "Combo deleted", 1);
     return 0;
 }
 
