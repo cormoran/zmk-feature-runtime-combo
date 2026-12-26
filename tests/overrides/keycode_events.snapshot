@@ -14,3 +14,9 @@ pressed: position 13 keycode 0x70008
 released: position 13 keycode 0x70008
 pressed: position 14 keycode 0x70009
 released: position 14 keycode 0x70009
+pressed: position 10 keycode 0x70005
+pressed: position 14 keycode 0x70009
+released: position 10 keycode 0x70005
+pressed: position 9 keycode 0x70017
+released: position 9 keycode 0x70017
+released: position 14 keycode 0x70009

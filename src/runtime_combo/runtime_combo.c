@@ -233,11 +233,13 @@ static bool runtime_combo_cache_ready;
 static struct zmk_runtime_combo_global_settings runtime_combo_global_cache;
 static bool runtime_combo_global_cache_valid;
 
+/* Pending keys need full events for replay. Once a combo fires, only the
+ * matched positions are needed to consume releases. Keep them independently
+ * of the editable combo cache, using the same 16-bit range as its positions. */
 struct runtime_combo_active {
-    uint16_t combo_idx;
-    uint8_t key_positions_pressed_count;
-    struct zmk_position_state_changed_event
-        key_positions_pressed[CONFIG_ZMK_RUNTIME_COMBO_MAX_POSITIONS_PER_COMBO];
+    uint8_t combo_idx;
+    uint8_t remaining;
+    uint16_t positions[CONFIG_ZMK_RUNTIME_COMBO_MAX_POSITIONS_PER_COMBO];
 };
 
 static uint8_t pending_count;
@@ -1043,24 +1045,24 @@ static int release_combo_behavior(uint32_t combo_idx, const struct zmk_runtime_c
     return zmk_behavior_invoke_binding(&combo->behavior, event, false);
 }
 
-static struct runtime_combo_active *store_active_combo(uint32_t combo_idx, uint8_t count) {
+static bool store_active_combo(uint32_t combo_idx, uint8_t count) {
     if (active_combo_count >= CONFIG_ZMK_COMBO_MAX_PRESSED_COMBOS) {
         LOG_WRN("Unable to store runtime combo; active combo limit reached");
-        return NULL;
+        return false;
     }
 
     struct runtime_combo_active *active = &active_combos[active_combo_count++];
-    *active = (struct runtime_combo_active){.combo_idx = combo_idx};
+    active->combo_idx = combo_idx;
+    active->remaining = count;
     for (uint8_t i = 0; i < count; i++) {
-        active->key_positions_pressed[i] = pending_keys[i];
+        active->positions[i] = pending_keys[i].data.position;
     }
-    active->key_positions_pressed_count = count;
-    return active;
+    return true;
 }
 
 static int activate_combo(uint32_t combo_idx, const struct zmk_runtime_combo_config *combo) {
-    struct runtime_combo_active *active = store_active_combo(combo_idx, pending_count);
-    if (!active) {
+    int64_t timestamp = pending_keys[0].data.timestamp;
+    if (!store_active_combo(combo_idx, pending_count)) {
         cleanup_pending();
         return ZMK_EV_EVENT_CAPTURED;
     }
@@ -1068,7 +1070,7 @@ static int activate_combo(uint32_t combo_idx, const struct zmk_runtime_combo_con
     fully_pressed_combo_idx = -1;
     k_work_cancel_delayable(&timeout_task);
     timeout_task_timeout_at = 0;
-    press_combo_behavior(combo_idx, combo, active->key_positions_pressed[0].data.timestamp);
+    press_combo_behavior(combo_idx, combo, timestamp);
     return ZMK_EV_EVENT_CAPTURED;
 }
 
@@ -1085,13 +1087,14 @@ static void finish_pending_and_activate(uint32_t combo_idx,
         leftover[i] = pending_keys[combo_len + i];
     }
 
-    struct runtime_combo_active *active = store_active_combo(combo_idx, combo_len);
+    int64_t timestamp = pending_keys[0].data.timestamp;
+    bool active = store_active_combo(combo_idx, combo_len);
     pending_count = 0;
     k_work_cancel_delayable(&timeout_task);
     timeout_task_timeout_at = 0;
 
     if (active) {
-        press_combo_behavior(combo_idx, combo, active->key_positions_pressed[0].data.timestamp);
+        press_combo_behavior(combo_idx, combo, timestamp);
     }
 
     for (uint8_t i = 0; i < leftover_count; i++) {
@@ -1167,25 +1170,19 @@ static bool release_combo_key(int32_t position, int64_t timestamp) {
             return true;
         }
 
-        bool key_released = false;
-        bool all_keys_pressed = active->key_positions_pressed_count == combo.key_position_len;
-        bool all_keys_released = true;
-        for (uint8_t i = 0; i < active->key_positions_pressed_count; i++) {
-            if (key_released) {
-                active->key_positions_pressed[i - 1] = active->key_positions_pressed[i];
-                all_keys_released = false;
-            } else if (active->key_positions_pressed[i].data.position != position) {
-                all_keys_released = false;
-            } else {
-                key_released = true;
-            }
+        uint8_t i = 0;
+        while (i < active->remaining && active->positions[i] != position) {
+            i++;
         }
-
-        if (!key_released) {
+        if (i == active->remaining) {
             continue;
         }
 
-        active->key_positions_pressed_count--;
+        /* Releases may arrive in any order. Fill the gap with the last key. */
+        bool all_keys_pressed = active->remaining == combo.key_position_len;
+        active->remaining--;
+        active->positions[i] = active->positions[active->remaining];
+        bool all_keys_released = active->remaining == 0;
         struct zmk_runtime_combo_global_settings global = runtime_combo_cached_global_settings();
         bool slow_release = effective_slow_release(&combo, &global);
         if ((slow_release && all_keys_released) || (!slow_release && all_keys_pressed)) {
@@ -1360,6 +1357,7 @@ static int runtime_combo_test_setup(void) {
         .behavior = {.behavior_dev = key_press, .param1 = F},
         .key_positions = {7, 8},
         .timeout_ms = 1000,
+        .slow_release_override = ZMK_RUNTIME_COMBO_SLOW_RELEASE_ON,
     };
     ret = zmk_runtime_combo_write(4, &long_timeout, false);
     if (ret < 0) {

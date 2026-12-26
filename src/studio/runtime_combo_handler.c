@@ -11,6 +11,7 @@
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 #include <zmk/studio/custom.h>
 
@@ -118,24 +119,69 @@ static int fill_combo_message(uint32_t index, cormoran_runtime_combo_Combo *mess
     return 0;
 }
 
-static int handle_list_combos(cormoran_runtime_combo_Response *resp) {
-    cormoran_runtime_combo_ListCombosResponse result =
-        cormoran_runtime_combo_ListCombosResponse_init_zero;
-    uint32_t count = MIN(zmk_runtime_combo_count(), zmk_runtime_combo_max_count());
+/* Studio handles one request through transmission before starting the next.
+ * A local firmware write can still occur between nanopb's sizing and output
+ * passes. Reject a stale list instead of mixing two revisions in one frame. */
+static atomic_t combo_revision;
 
+static int on_setting_changed(const zmk_event_t *eh) {
+    const struct zmk_custom_setting_changed *ev = as_zmk_custom_setting_changed(eh);
+    if (ev && ev->setting &&
+        strcmp(ev->setting->custom_subsystem_id, ZMK_RUNTIME_COMBO_SUBSYSTEM_ID) == 0) {
+        atomic_inc(&combo_revision);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(runtime_combo_list, on_setting_changed);
+ZMK_SUBSCRIPTION(runtime_combo_list, zmk_custom_setting_changed);
+
+struct combo_list {
+    atomic_val_t revision;
+    uint8_t count;
+    uint8_t indices[CONFIG_ZMK_RUNTIME_COMBO_MAX_COMBOS];
+};
+
+static bool encode_combos(pb_ostream_t *stream, const pb_field_t *field, void *const *arg) {
+    const struct combo_list *list = *arg;
+    for (uint8_t i = 0; i < list->count; i++) {
+        cormoran_runtime_combo_Combo combo;
+        if (fill_combo_message(list->indices[i], &combo) < 0 ||
+            list->revision != atomic_get(&combo_revision) ||
+            !pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, cormoran_runtime_combo_Combo_fields, &combo)) {
+            return false;
+        }
+    }
+    return list->revision == atomic_get(&combo_revision);
+}
+
+static int handle_list_combos(cormoran_runtime_combo_Response *resp) {
+    /* Capture only the visible indices. Check each record before committing
+     * to a list response so malformed data still yields the usual RPC error.
+     * The callback runs after this handler returns and may run repeatedly. */
+    static struct combo_list list;
+    list.revision = atomic_get(&combo_revision);
+    list.count = 0;
+    uint32_t count = MIN(zmk_runtime_combo_count(), zmk_runtime_combo_max_count());
     for (uint32_t i = 0; i < count; i++) {
-        int ret = fill_combo_message(i, &result.combos[result.combos_count]);
+        struct zmk_runtime_combo_config combo;
+        int ret = zmk_runtime_combo_read(i, &combo);
         if (ret == -ENOENT) {
             continue;
         }
         if (ret < 0) {
             return ret;
         }
-        result.combos_count++;
+        list.indices[list.count++] = i;
+    }
+    if (list.revision != atomic_get(&combo_revision)) {
+        return -EAGAIN;
     }
 
     resp->which_response_type = cormoran_runtime_combo_Response_list_combos_tag;
-    resp->response_type.list_combos = result;
+    resp->response_type.list_combos.combos =
+        (pb_callback_t){.funcs.encode = encode_combos, .arg = &list};
     return 0;
 }
 
@@ -350,6 +396,9 @@ static bool runtime_combo_rpc_handle_request(const zmk_custom_CallRequest *raw_r
                                              pb_callback_t *encode_response) {
     cormoran_runtime_combo_Response *resp =
         ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER_ALLOCATE(cormoran__runtime_combo, encode_response);
+    if (!resp) {
+        return false;
+    }
 
     cormoran_runtime_combo_Request req = cormoran_runtime_combo_Request_init_zero;
     pb_istream_t req_stream =

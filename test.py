@@ -177,6 +177,24 @@ class WestCommandsTests(unittest.TestCase):
                 f"{artifact} zmk.uf2 is missing in {artifact_dir}",
             )
 
+            self._report_memory(artifact_dir)
+
+    def _report_memory(self, zephyr_dir: Path):
+        # Report whole-image RAM for each CI build, but only enforce a budget
+        # on the module's own active state. Upstream ZMK also changes over time.
+        cache = (zephyr_dir.parent / "CMakeCache.txt").read_text()
+        nm = re.search(r"^CMAKE_NM:FILEPATH=(.+)$", cache, re.MULTILINE)
+        self.assertIsNotNone(nm)
+        symbols = subprocess.check_output(
+            [nm[1], "-S", "-P", "--radix=d", zephyr_dir / "zmk.elf"], text=True
+        )
+        rows = {line[0]: line for line in map(str.split, symbols.splitlines()) if line}
+        ram = int(rows["_image_ram_size"][2])
+        active = int(rows["active_combos"][3]) if "active_combos" in rows else 0
+        print(f"{zephyr_dir.parent.name} RAM {ram} B (held combos {active} B)")
+        # tester_xiao allows four simultaneous combos of 16 positions.
+        self.assertLessEqual(active, 4 * (2 + 16 * 2))
+
     def _run_zmk_test_case(self, test_case: str, build_dir: Path):
         test_path = THIS_DIR / "tests" / test_case
         case_build_dir = build_dir / "tests" / test_case

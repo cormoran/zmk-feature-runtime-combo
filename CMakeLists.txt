@@ -4,6 +4,9 @@ if(CONFIG_ZMK_RUNTIME_COMBO)
 
     if(CONFIG_ZMK_RUNTIME_COMBO_STUDIO_RPC)
         target_sources(app PRIVATE src/studio/runtime_combo_handler.c)
+        if(CONFIG_ZMK_RUNTIME_COMBO_TEST)
+            target_sources(app PRIVATE tests/studio/list_combos.c)
+        endif()
 
         list(APPEND CMAKE_MODULE_PATH ${ZEPHYR_BASE}/modules/nanopb)
         include(nanopb)

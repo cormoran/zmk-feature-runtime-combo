@@ -29,6 +29,19 @@ stored by numeric slot internally and can also have a display name for the Web U
 - React Web UI for listing and editing combo slots, with a clickable layout
   for picking positions and a searchable behavior list.
 
+## RAM usage
+
+`CONFIG_ZMK_RUNTIME_COMBO_MAX_COMBOS` sets the number of editable slots
+(default 8, maximum 63). Studio lists them one at a time over the existing
+`ListCombos` RPC. Larger limits still reserve more settings and cache space.
+If local firmware changes a combo during a list request, retry the request
+to read the new settings.
+
+`CONFIG_ZMK_COMBO_MAX_PRESSED_COMBOS` sets the simultaneous hold limit.
+Each held combo uses two bytes plus two bytes per allowed position
+(`CONFIG_ZMK_RUNTIME_COMBO_MAX_POSITIONS_PER_COMBO`). Pending keys keep
+their original events until a combo wins or the keys are replayed.
+
 ## Storage Format
 
 The combo body is saved as one packed byte-array custom setting per combo slot:
