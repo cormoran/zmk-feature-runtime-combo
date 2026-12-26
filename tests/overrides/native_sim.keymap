@@ -11,7 +11,7 @@
  *   combo 1: positions {2,3}   -> key_press(C)  (subset of combo 2)
  *   combo 2: positions {2,3,4} -> key_press(D)  (superset of combo 1)
  *   combo 3: positions {5,6}   -> key_press(E)  (require-prior-idle-ms=1000)
- *   combo 4: positions {7,8}   -> key_press(F)  (timeout-ms=1000, global default is 50)
+ *   combo 4: positions {7,8}   -> key_press(F)  (timeout-ms=1000, slow release)
  *
  * Position 9 (key_press(T)) is a plain, non-combo control key used to set
  * up the require-prior-idle check for combo 3.
@@ -75,5 +75,18 @@
     ZMK_MOCK_PRESS(0,8,10)
     ZMK_MOCK_RELEASE(0,7,10)
     ZMK_MOCK_RELEASE(0,8,10)
+
+    /* B releases on its first key up. F remains held through T and through
+     * removal of the earlier active combo, then releases on its last key. */
+    ZMK_MOCK_PRESS(0,1,10)
+    ZMK_MOCK_PRESS(0,0,10)
+    ZMK_MOCK_PRESS(0,7,10)
+    ZMK_MOCK_PRESS(0,8,10)
+    ZMK_MOCK_RELEASE(0,1,10)
+    ZMK_MOCK_RELEASE(0,8,10)
+    ZMK_MOCK_RELEASE(0,0,10)
+    ZMK_MOCK_PRESS(0,9,10)
+    ZMK_MOCK_RELEASE(0,9,10)
+    ZMK_MOCK_RELEASE(0,7,10)
     >;
 };
