@@ -15,6 +15,7 @@ import {
 import type {
   Combo,
   GlobalSettings,
+  SetComboRequest,
 } from "./proto/cormoran/runtime_combo/runtime_combo";
 import { usePhysicalLayoutKeys, useBehaviorOptions } from "./useStudioCore";
 import { PositionPicker, BehaviorSelect } from "./StudioCore";
@@ -349,17 +350,27 @@ export function RPCTestSection() {
     }
   };
 
+  const selectedCombo = combos.find((combo) => combo.index === draft.index);
+
   const disableCombo = async () => {
+    if (!selectedCombo?.enabled) return;
+    // Disable the stored binding without applying unrelated draft edits.
+    const setCombo: SetComboRequest = {
+      ...selectedCombo,
+      enabled: false,
+      persist: draft.persist,
+    };
     setIsLoading(true);
     setMessage(null);
     try {
-      const resp = await callRuntimeComboRPC(
-        Request.create({
-          deleteCombo: { index: draft.index, persist: draft.persist },
-        })
-      );
-      setMessage(resp?.error?.message ?? "Combo disabled");
+      const resp = await callRuntimeComboRPC(Request.create({ setCombo }));
+      if (!resp?.status) {
+        setMessage(resp?.error?.message ?? "RPC failed");
+        return;
+      }
+      setDraft((prev) => ({ ...prev, enabled: false }));
       await refreshCombos();
+      setMessage("Combo disabled");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "RPC failed");
     } finally {
@@ -732,7 +743,11 @@ export function RPCTestSection() {
           >
             Save Combo
           </button>
-          <button className="btn" disabled={isLoading} onClick={disableCombo}>
+          <button
+            className="btn"
+            disabled={isLoading || !selectedCombo?.enabled}
+            onClick={disableCombo}
+          >
             Disable
           </button>
           {(draft.source === ComboSource.COMBO_SOURCE_DEFAULT ||

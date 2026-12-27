@@ -36,6 +36,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define RUNTIME_COMBO_FLAG_ENABLED BIT(0)
 #define RUNTIME_COMBO_FLAG_SLOW_RELEASE_OVERRIDE BIT(1)
 #define RUNTIME_COMBO_FLAG_SLOW_RELEASE_VALUE BIT(2)
+/* Older v4 readers ignore this bit and see a disabled combo. */
+#define RUNTIME_COMBO_FLAG_DELETED BIT(3)
 #define RUNTIME_COMBO_PACKED_HEADER_SIZE 12
 #define RUNTIME_COMBO_PACKED_MAX_SIZE                                                              \
     (RUNTIME_COMBO_PACKED_HEADER_SIZE +                                                            \
@@ -455,7 +457,7 @@ static int combo_to_packed(const struct zmk_runtime_combo_config *combo,
     return 0;
 }
 
-int zmk_runtime_combo_read(uint32_t index, struct zmk_runtime_combo_config *combo) {
+static int read_combo(uint32_t index, struct zmk_runtime_combo_config *combo, bool for_cache) {
     if (!combo || index >= CONFIG_ZMK_RUNTIME_COMBO_MAX_COMBOS) {
         return -EINVAL;
     }
@@ -489,7 +491,18 @@ int zmk_runtime_combo_read(uint32_t index, struct zmk_runtime_combo_config *comb
          * that has no behavior binding to read. */
         return ret;
     }
+    if (value.bytes_value[1] & RUNTIME_COMBO_FLAG_DELETED) {
+        /* A held key still needs its original binding for the release event. */
+        if (!for_cache) {
+            return -ENOENT;
+        }
+        combo->enabled = false;
+    }
     return read_combo_behavior(index, &combo->behavior);
+}
+
+int zmk_runtime_combo_read(uint32_t index, struct zmk_runtime_combo_config *combo) {
+    return read_combo(index, combo, false);
 }
 
 int zmk_runtime_combo_read_name(uint32_t index, char *name, size_t name_size) {
@@ -531,7 +544,7 @@ int zmk_runtime_combo_read_name(uint32_t index, char *name, size_t name_size) {
 static void runtime_combo_cache_rebuild_slot(uint32_t index) {
     struct runtime_combo_cache_entry *entry = &runtime_combo_cache[index];
     struct zmk_runtime_combo_config combo;
-    if (zmk_runtime_combo_read(index, &combo) < 0) {
+    if (read_combo(index, &combo, true) < 0) {
         *entry = (struct runtime_combo_cache_entry){.valid = false};
         return;
     }
@@ -655,8 +668,8 @@ static int ensure_name_array_size(uint32_t index, bool persist) {
         persist ? ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST : ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
 }
 
-int zmk_runtime_combo_write(uint32_t index, const struct zmk_runtime_combo_config *combo,
-                            bool persist) {
+static int write_combo(uint32_t index, const struct zmk_runtime_combo_config *combo, bool persist,
+                       bool deleted) {
     if (!combo || index >= CONFIG_ZMK_RUNTIME_COMBO_MAX_COMBOS) {
         return -EINVAL;
     }
@@ -678,6 +691,9 @@ int zmk_runtime_combo_write(uint32_t index, const struct zmk_runtime_combo_confi
         return ret;
     }
 
+    if (deleted) {
+        value.bytes_value[1] |= RUNTIME_COMBO_FLAG_DELETED;
+    }
     const struct zmk_custom_setting *setting = combo_setting(index);
     if (!setting) {
         return -ENOENT;
@@ -688,7 +704,8 @@ int zmk_runtime_combo_write(uint32_t index, const struct zmk_runtime_combo_confi
         setting, &value, array_size,
         persist ? ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST : ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
     int behavior_ret = write_combo_behavior(index, &combo->behavior, persist);
-    int name_ret = ensure_name_array_size(index, persist);
+    int name_ret = deleted ? zmk_runtime_combo_write_name(index, "", persist)
+                           : ensure_name_array_size(index, persist);
     /* The in-memory value updates even if persisting to flash failed
      * (zmk_custom_setting_write_array_element applies memory_value before
      * attempting the flash save), so the cache must refresh regardless of
@@ -701,6 +718,11 @@ int zmk_runtime_combo_write(uint32_t index, const struct zmk_runtime_combo_confi
         return behavior_ret;
     }
     return name_ret;
+}
+
+int zmk_runtime_combo_write(uint32_t index, const struct zmk_runtime_combo_config *combo,
+                            bool persist) {
+    return write_combo(index, combo, persist, false);
 }
 
 int zmk_runtime_combo_write_name(uint32_t index, const char *name, bool persist) {
@@ -766,7 +788,7 @@ int zmk_runtime_combo_delete(uint32_t index, bool persist) {
         return ret;
     }
     combo.enabled = false;
-    return zmk_runtime_combo_write(index, &combo, persist);
+    return write_combo(index, &combo, persist, true);
 }
 
 bool zmk_runtime_combo_has_override(uint32_t index) {
@@ -1230,6 +1252,12 @@ static int runtime_combo_test_setup(void) {
         return -ENODEV;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_RUNTIME_COMBO_STUDIO_RPC)
+    extern int test_delete_combo(void);
+    if (test_delete_combo() < 0) {
+        return -EINVAL;
+    }
+#endif
     struct zmk_runtime_combo_config combo = {
         .enabled = true,
         .key_position_len = 2,

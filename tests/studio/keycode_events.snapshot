@@ -1,6 +1,7 @@
 cormoran__runtime_combo, Security: Unsecured
 cormoran_custom_settings, Security: Unsecured
 PASS: ListCombos empty, 63 slots, stale revision, invalid record
+PASS: ListCombos delete, save, discard, reuse, disabled neighbor
 PASS: runtime_combo_test_setup
 pressed: position 4 keycode 0x70005
 released: position 4 keycode 0x70005

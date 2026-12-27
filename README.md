@@ -93,6 +93,15 @@ flashing and survive a settings erase:
 };
 ```
 
+Use `SetCombo` with `enabled=false` to keep a combo visible and editable.
+`DeleteCombo` removes it from `ListCombos` and clears its name. The slot index
+can be reused without renumbering other combos. A deleted slot still suppresses
+its compile-time default until `ResetCombo` restores it.
+
+Older firmware stored deletions and disabled combos identically. These records
+remain visible as disabled combos after an upgrade. Delete them again to hide
+them. Older v4 firmware reads newly deleted records as disabled.
+
 A slot's effective value follows this order:
 
 1. **Runtime override** — if the slot has ever been written or explicitly
